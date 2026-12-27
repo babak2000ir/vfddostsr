@@ -1,7 +1,7 @@
 /* VFD.C - virtual A: drive for MS-DOS 6.22 (skeleton, read-only)
    Turbo C++ 3.0, SMALL model, stack checking OFF.
    VFD <dir>   load *.IMG (installs, or replaces the resident list)
-   VFD /NEXT   mount the next image
+   VFD /NEXT   mount the next image (F11 also advances)
    VFD /UNLOAD remove the TSR; VFD <dir> /DEBUG FAT forces FAT mode */
 #include <dos.h>
 #include <dir.h>
@@ -21,6 +21,7 @@ extern unsigned _heaplen = 2048;
 #define SIG     0x5646
 #define LABEL_SIG 0x5647
 #define INFO_SIG 0x5648
+#define HOTKEY_SIG 0x5649
 
 enum { MODE_XMS, MODE_FAT };
 
@@ -43,6 +44,7 @@ struct ResidentInfo {
     unsigned pspSegment;
     unsigned old13Off, old13Seg, old2FOff, old2FSeg;
     unsigned own13Off, own13Seg, own2FOff, own2FSeg;
+    unsigned old15Off, old15Seg, own15Off, own15Seg;
 };
 struct Regs { unsigned bp,di,si,ds,es,dx,cx,bx,ax,ip,cs,fl; };
 struct Move { unsigned long len; unsigned sh; unsigned long so;
@@ -67,7 +69,7 @@ typedef void interrupt (*isr)(...);
 typedef void interrupt (*isr)();
 #endif
 
-static isr old13, old2F;
+static isr old13, old2F, old15;
 
 static void (far *xms)(void);
 static struct Move mv;
@@ -106,6 +108,31 @@ static int xmsMove(void)           /* moves what mv describes */
     unsigned ok;
     asm { mov si,offset mv; mov ah,0Bh; call dword ptr xms; mov ok,ax }
     return ok;
+}
+
+static void speakerBeep(void)
+{
+    unsigned char speaker;
+    unsigned i;
+
+    speaker = inportb(0x61);
+    outportb(0x43, 0xB6);
+    outportb(0x42, 0xA9);
+    outportb(0x42, 0x04);
+    outportb(0x61, speaker | 3);
+    for (i = 0; i < 12000; i++) ;
+    outportb(0x61, speaker);
+}
+
+static void nextDisk(struct Resident far *r)
+{
+    int previous;
+
+    if (!r->count) return;
+    previous = r->current;
+    r->current = (r->current + 1) % r->count;
+    r->changed = 1;
+    if (r->current != previous) speakerBeep();
 }
 
 /* ---------- resident code: no DOS or C library I/O here ---------- */
@@ -248,6 +275,21 @@ static void interrupt int13(unsigned bp, unsigned di, unsigned si,
     }
 }
 
+static void interrupt int15(unsigned bp, unsigned di, unsigned si,
+    unsigned ds, unsigned es, unsigned dx, unsigned cx, unsigned bx,
+    unsigned ax, unsigned ip, unsigned cs, unsigned fl)
+{
+    struct Regs far *r = (struct Regs far *)MK_FP(_SS, (unsigned)&bp);
+    unsigned char scan = ax & 0xFF;
+
+    if ((ax >> 8) == 0x4F && (scan == 0x57 || scan == 0xD7)) {
+        if (scan == 0x57) nextDisk((struct Resident far *)&res);
+        r->fl &= ~1;
+        return;
+    }
+    chain(r, old15);
+}
+
 static void interrupt int2F(unsigned bp, unsigned di, unsigned si,
     unsigned ds, unsigned es, unsigned dx, unsigned cx, unsigned bx,
     unsigned ax, unsigned ip, unsigned cs, unsigned fl)
@@ -258,6 +300,11 @@ static void interrupt int2F(unsigned bp, unsigned di, unsigned si,
         r->bx = INFO_SIG;
         r->es = FP_SEG((void far *)&residentInfo);
         r->di = FP_OFF((void far *)&residentInfo);
+        return;
+    }
+    if (ax == ((MUX << 8) | 3)) {
+        r->ax = (MUX << 8) | 0xFF;
+        r->bx = HOTKEY_SIG;
         return;
     }
     if (ax == ((MUX << 8) | 1)) {
@@ -289,12 +336,21 @@ static struct Resident far *findResident(void)
     return (struct Resident far *)MK_FP(s.es, r.x.di);
 }
 
+static int residentHasHotkey(void)
+{
+    union REGS r;
+    r.x.ax = (MUX << 8) | 3;
+    int86(0x2F, &r, &r);
+    return r.h.al == 0xFF && r.x.bx == HOTKEY_SIG;
+}
+
 static int unloadResident(struct Resident far *tsr,
                           struct ResidentInfo far *info)
 {
     union REGS r; struct SREGS s;
-    isr current13, current2F, own13, own2F, previous13, previous2F;
-    int i, hasXMS = 0;
+    isr current13, current2F, current15, own13, own2F;
+    isr previous13, previous2F, previous15;
+    int i, hasXMS = 0, hasKeyboardHook;
 
     if (!tsr) {
         puts("VFD is not resident.");
@@ -306,9 +362,13 @@ static int unloadResident(struct Resident far *tsr,
     }
     current13 = getvect(0x13);
     current2F = getvect(0x2F);
+    current15 = getvect(0x15);
     own13 = (isr)MK_FP(info->own13Seg, info->own13Off);
     own2F = (isr)MK_FP(info->own2FSeg, info->own2FOff);
-    if (current13 != own13 || current2F != own2F) {
+    hasKeyboardHook = residentHasHotkey();
+    if (current13 != own13 || current2F != own2F ||
+        (hasKeyboardHook &&
+         current15 != (isr)MK_FP(info->own15Seg, info->own15Off))) {
         puts("Cannot unload: another TSR is hooked above VFD.");
         return 0;
     }
@@ -325,6 +385,10 @@ static int unloadResident(struct Resident far *tsr,
             xmsFree(tsr->disk[i].handle);
     previous13 = (isr)MK_FP(info->old13Seg, info->old13Off);
     previous2F = (isr)MK_FP(info->old2FSeg, info->old2FOff);
+    if (hasKeyboardHook) {
+        previous15 = (isr)MK_FP(info->old15Seg, info->old15Off);
+        setvect(0x15, previous15);
+    }
     setvect(0x13, previous13);
     setvect(0x2F, previous2F);
 
@@ -617,7 +681,7 @@ static void help(struct Resident far *tsr, char far *labels)
 
     puts("VFD - virtual floppy drive A:\n"
          "  VFD <directory>   load all *.IMG files\n"
-         "  VFD /NEXT         mount the next image\n"
+         "  VFD /NEXT         mount the next image (or press F11)\n"
          "  VFD /UNLOAD       remove VFD from memory\n"
          "  VFD <directory> /DEBUG FAT  force FAT mode\n"
          "  VFD /DEBUG FAT <directory>  force FAT mode");
@@ -637,12 +701,13 @@ static void help(struct Resident far *tsr, char far *labels)
     if (allXMS) puts("Mode: XMS");
     else if (allFAT) puts("Mode: FAT");
     else puts("Mode: mixed (mode shown per disk)");
-    puts("Disks (* = currently mounted on A:):");
-    printf("  * %-11s  %-12s  %s\n", "Disk label", "Image file", "Mode");
+    puts("Disks:");
+    puts("#\tDisk Label\tFile Name\tMode");
     for (i = 0; i < tsr->count; i++) {
         volume = labels ? labels + i * 12 : (char far *)"unavailable";
-        printf("  %c %-11Fs  %-12Fs  %s\n",
-               i == tsr->current ? '*' : ' ', volume, tsr->disk[i].name,
+        printf("%c%d\t%-11Fs\t%-12Fs\t%s\n",
+               i == tsr->current ? '*' : ' ', i + 1,
+               volume, tsr->disk[i].name,
                tsr->disk[i].mode == MODE_XMS ? "XMS" : "FAT");
     }
 }
@@ -663,8 +728,7 @@ int main(int argc, char *argv[])
     if (argc == 2 && stricmp(argv[1], "/NEXT") == 0) {
         if (!tsr || !tsr->count) { puts("Nothing mounted."); return 1; }
         flushCaches();
-        tsr->current = (tsr->current + 1) % tsr->count;
-        tsr->changed = 1;
+        nextDisk(tsr);
         printf("A: = %Fs (%d/%d)\n", tsr->disk[tsr->current].name,
                tsr->current + 1, tsr->count);
         return 0;
@@ -685,6 +749,10 @@ int main(int argc, char *argv[])
     }
     if (argv[dirArg][0] == '/' || strlen(argv[dirArg]) >= sizeof(dir)) {
 	help(tsr, labelTable); return 1;
+    }
+    if (tsr && !residentHasHotkey()) {
+        puts("Resident VFD lacks F11 support; unload it before installing this version.");
+        return 1;
     }
     strcpy(dir, argv[dirArg]);
     if (!forceFat && !xmsInit()) { puts("HIMEM.SYS not loaded."); return 1; }
@@ -718,15 +786,20 @@ int main(int argc, char *argv[])
 
     old13 = getvect(0x13);
     old2F = getvect(0x2F);
+    old15 = getvect(0x15);
     residentInfo.pspSegment = _psp;
     residentInfo.old13Off = FP_OFF(old13); residentInfo.old13Seg = FP_SEG(old13);
     residentInfo.old2FOff = FP_OFF(old2F); residentInfo.old2FSeg = FP_SEG(old2F);
+    residentInfo.old15Off = FP_OFF(old15); residentInfo.old15Seg = FP_SEG(old15);
     setvect(0x2F, (isr)int2F);
     setvect(0x13, (isr)int13);
+    setvect(0x15, (isr)int15);
     residentInfo.own13Off = FP_OFF(getvect(0x13));
     residentInfo.own13Seg = FP_SEG(getvect(0x13));
     residentInfo.own2FOff = FP_OFF(getvect(0x2F));
     residentInfo.own2FSeg = FP_SEG(getvect(0x2F));
+    residentInfo.own15Off = FP_OFF(getvect(0x15));
+    residentInfo.own15Seg = FP_SEG(getvect(0x15));
     freemem(peek(_psp, 0x2C));    /* release environment */
     keep(0, _SS + (_SP + 512) / 16 - _psp);
     return 0;
