@@ -55,3 +55,4 @@ Wanted later: a popup dialog to unmount and mount, drive B:.
 - HIMEM.SYS is required for XMS loading and freeing XMS-backed resident disks.
   A forced-FAT load does not need HIMEM unless it replaces XMS-backed disks.
 
+

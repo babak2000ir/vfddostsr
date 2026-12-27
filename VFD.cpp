@@ -712,7 +712,13 @@ static void help(struct Resident far *tsr, char far *labels)
     }
 }
 
-int main(int argc, char *argv[])
+static void printFooter(void)
+{
+    puts("VFD by Babak v1.0 (https://github.com/babak2000ir/vfddostsr)");
+    fflush(stdout);
+}
+
+static int vfdMain(int argc, char *argv[])
 {
     static char names[MAXDISK][13];
     char dir[96], path[128];
@@ -801,6 +807,16 @@ int main(int argc, char *argv[])
     residentInfo.own15Off = FP_OFF(getvect(0x15));
     residentInfo.own15Seg = FP_SEG(getvect(0x15));
     freemem(peek(_psp, 0x2C));    /* release environment */
+    printFooter();
     keep(0, _SS + (_SP + 512) / 16 - _psp);
     return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    int result;
+
+    result = vfdMain(argc, argv);
+    printFooter();
+    return result;
 }
