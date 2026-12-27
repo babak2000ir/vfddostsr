@@ -1,0 +1,5 @@
+# Turbo C/C++ build output
+*.obj
+*.map
+*.sym
+*.bak

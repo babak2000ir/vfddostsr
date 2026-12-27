@@ -5,6 +5,11 @@ description: Project knowledge for VFD, an MS-DOS 6.22 TSR in Turbo C++ 3.0 that
 
 # VFD
 
+## Status
+Version 1.0 release preparation: `VFD.cpp` identifies itself as v1.0 and the
+repository includes a prebuilt DOS executable, `VFD.EXE`. The GitHub release
+has not yet been published.
+
 ## Goal
 A TSR that mounts floppy images as A: and lets the user swap between a queue of
 images. Saving to images is not a goal, so the drive is read-only.
