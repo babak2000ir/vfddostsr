@@ -120,7 +120,7 @@ static void speakerBeep(void)
     outportb(0x42, 0xA9);
     outportb(0x42, 0x04);
     outportb(0x61, speaker | 3);
-    for (i = 0; i < 12000; i++) ;
+    delay(200);
     outportb(0x61, speaker);
 }
 
